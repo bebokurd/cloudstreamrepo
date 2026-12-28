@@ -150,7 +150,7 @@ class KurdMaxTvProvider : MainAPI() {
             found = true
         }
 
-        doc.select("video source[src], source[src]").forEach { src ->
+        doc.select("video[src], video source[src], source[src]").forEach { src ->
             val url = src.attr("src")
             if (url.isNotBlank()) {
                 val label = src.attr("data-res").ifBlank { src.attr("size") }.ifBlank { src.attr("label") }
@@ -168,6 +168,10 @@ class KurdMaxTvProvider : MainAPI() {
             if (loadExtractor(fixedSrc, "$mainUrl/", subtitleCallback, callback)) {
                 found = true
             }
+        }
+
+        if (!found && html.contains("subscription is required to watch this video", ignoreCase = true)) {
+            throw RuntimeException("This video requires a kurdishserie.com subscription/login.")
         }
 
         return found
