@@ -103,7 +103,7 @@ subprojects {
         implementation("androidx.preference:preference-ktx:1.2.1")
         implementation("androidx.annotation:annotation:1.10.0")
         implementation("com.google.android.material:material:1.13.0")
-        implementation("androidx.browser:browser:1.9.0")
+        implementation("androidx.browser:browser:1.8.0")
         implementation("androidx.room:room-ktx:2.8.0")
         implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.0")
     }
