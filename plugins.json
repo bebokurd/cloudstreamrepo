@@ -1006,14 +1006,14 @@
     {
         "url": "https://github.com/bebokurd/cloudstreamrepo/raw/refs/heads/main/build/KurdMaxTv.cs3",
         "status": 1,
-        "version": 1,
+        "version": 2,
         "name": "KurdMaxTv",
         "internalName": "KurdMaxTv",
         "authors": [
             "bebokurd"
         ],
         "description": "KurdMaxTv - Kurdish Serie, Kurdish Drama (kurdishserie.com)",
-        "fileSize": 18773,
+        "fileSize": 18373,
         "repositoryUrl": "https://github.com/bebokurd/cloudstreamrepo",
         "language": "ku",
         "tvTypes": [
