@@ -22,7 +22,8 @@ class KurdMaxTvProvider : MainAPI() {
     private val defaultHeaders: Map<String, String>
         get() = mapOf(
             "User-Agent" to userAgent,
-            "Referer" to "$mainUrl/"
+            "Referer" to "$mainUrl/",
+            "Origin" to mainUrl
         )
 
     private val mediaUrlRegex = Regex(
@@ -134,6 +135,22 @@ class KurdMaxTvProvider : MainAPI() {
             if (mediaUrl.isBlank() || !emitted.add(mediaUrl)) return
             val isHls = mediaUrl.contains(".m3u8", ignoreCase = true)
             val quality = extractQuality(label, mediaUrl)
+            val pageReferer = fullUrl
+            val linkHeaders = if (mediaUrl.contains("kurdishserie.com", ignoreCase = true) ||
+                mediaUrl.contains("kurdmax.tv", ignoreCase = true) ||
+                mediaUrl.contains("live.kurdishserie.com", ignoreCase = true)
+            ) {
+                mapOf(
+                    "User-Agent" to userAgent,
+                    "Referer" to pageReferer,
+                    "Origin" to mainUrl
+                )
+            } else {
+                mapOf(
+                    "User-Agent" to userAgent,
+                    "Referer" to pageReferer
+                )
+            }
 
             callback.invoke(
                 newExtractorLink(
@@ -142,9 +159,9 @@ class KurdMaxTvProvider : MainAPI() {
                     url = mediaUrl,
                     type = if (isHls) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
                 ) {
-                    this.referer = "$mainUrl/"
+                    this.referer = pageReferer
                     this.quality = quality
-                    this.headers = defaultHeaders
+                    this.headers = linkHeaders
                 }
             )
             found = true
@@ -162,8 +179,17 @@ class KurdMaxTvProvider : MainAPI() {
             emitMedia(match.value, "")
         }
 
-        doc.select("iframe[src]").forEach { iframe ->
-            val src = iframe.attr("src").takeIf { it.isNotBlank() } ?: return@forEach
+        Regex("""(?i)(?:file|source|src|video_url|video_src)\s*[:=]\s*["']([^"']+\.(?:mp4|m3u8)[^"']*)["']""")
+            .findAll(html)
+            .forEach { m -> emitMedia(m.groupValues[1], "") }
+
+        doc.select("meta[property=og:video], meta[property=og:video:url], meta[property=og:video:secure_url]").forEach { meta ->
+            val content = meta.attr("content")
+            if (content.isNotBlank()) emitMedia(content, "")
+        }
+
+        doc.select("iframe[src], iframe[data-src]").forEach { iframe ->
+            val src = iframe.attr("src").ifBlank { iframe.attr("data-src") }.takeIf { it.isNotBlank() } ?: return@forEach
             val fixedSrc = fixUrl(src)
             if (loadExtractor(fixedSrc, "$mainUrl/", subtitleCallback, callback)) {
                 found = true
