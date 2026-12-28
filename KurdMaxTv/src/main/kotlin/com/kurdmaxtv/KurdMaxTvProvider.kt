@@ -31,7 +31,6 @@ class KurdMaxTvProvider : MainAPI() {
     )
 
     override val mainPage = mainPageOf(
-        "$mainUrl/@KurdMaxTv?page=play-lists" to "KurdMaxTv Series",
         "$mainUrl/@KurdMaxTv" to "KurdMaxTv Latest",
         "$mainUrl/videos/latest" to "Latest Episodes",
         "$mainUrl/videos/trending" to "Trending",
@@ -40,24 +39,18 @@ class KurdMaxTvProvider : MainAPI() {
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val url = buildPagedUrl(request.data, page)
-        val doc = app.get(url, headers = defaultHeaders).document
+        val doc = app.get(url, headers = defaultHeaders, timeout = 12).document
+        val items = doc.select("div.video-list.video-wrapper").mapNotNull { it.toVideoSearchResponse() }
 
-        val items = if (request.data.contains("page=play-lists")) {
-            doc.select("div.play-lists").mapNotNull { it.toPlaylistSearchResponse() }
-        } else {
-            doc.select("div.video-list.video-wrapper").mapNotNull { it.toVideoSearchResponse() }
-        }
-
-        val hasNext = !request.data.contains("page=play-lists") && items.isNotEmpty()
         return newHomePageResponse(
             listOf(HomePageList(request.name, items)),
-            hasNext = hasNext
+            hasNext = items.isNotEmpty()
         )
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
         val encoded = URLEncoder.encode(query, "UTF-8")
-        val doc = app.get("$mainUrl/search?keyword=$encoded", headers = defaultHeaders).document
+        val doc = app.get("$mainUrl/search?keyword=$encoded", headers = defaultHeaders, timeout = 12).document
         return doc.select("div.video-list.video-wrapper").mapNotNull { it.toVideoSearchResponse() }
     }
 
@@ -68,7 +61,7 @@ class KurdMaxTvProvider : MainAPI() {
         } else {
             "$mainUrl/search?keyword=$encoded&page_id=$page"
         }
-        val doc = app.get(url, headers = defaultHeaders).document
+        val doc = app.get(url, headers = defaultHeaders, timeout = 12).document
         val items = doc.select("div.video-list.video-wrapper").mapNotNull { it.toVideoSearchResponse() }
         return newSearchResponseList(items, hasNext = items.isNotEmpty())
     }
