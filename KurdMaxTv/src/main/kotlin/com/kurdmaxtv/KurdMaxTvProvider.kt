@@ -130,12 +130,19 @@ class KurdMaxTvProvider : MainAPI() {
         val emitted = LinkedHashSet<String>()
         var found = false
 
+        fun unwrapArchiveUrl(url: String): String {
+            val m = Regex("""https?://web\.archive\.org/web/\d+(?:[a-z_]+)?/(https?://.+)""", RegexOption.IGNORE_CASE)
+                .find(url)
+            return m?.groupValues?.getOrNull(1) ?: url
+        }
+
         suspend fun emitMedia(rawUrl: String, label: String) {
-            val mediaUrl = fixUrl(rawUrl.trim())
+            val cleaned = unwrapArchiveUrl(rawUrl.trim())
+            val mediaUrl = fixUrl(cleaned)
             if (mediaUrl.isBlank() || !emitted.add(mediaUrl)) return
             val isHls = mediaUrl.contains(".m3u8", ignoreCase = true)
             val quality = extractQuality(label, mediaUrl)
-            val pageReferer = fullUrl
+            val pageReferer = if (fullUrl.contains("web.archive.org", ignoreCase = true)) "$mainUrl/" else fullUrl
             val linkHeaders = if (mediaUrl.contains("kurdishserie.com", ignoreCase = true) ||
                 mediaUrl.contains("kurdmax.tv", ignoreCase = true) ||
                 mediaUrl.contains("live.kurdishserie.com", ignoreCase = true)

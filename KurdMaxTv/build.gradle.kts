@@ -1,4 +1,4 @@
-version = 5
+version = 6
 
 cloudstream {
     description = "KurdMaxTv - Kurdish Serie, Kurdish Drama (kurdishserie.com)"

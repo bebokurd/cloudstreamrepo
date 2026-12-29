@@ -1,17 +1,18 @@
-version = 1
+version = 4
 
 cloudstream {
-    description = "مسلسلات وأفلام الكرتون العربية وسبيستون بجودة عالية"
-    authors = listOf("bebokurd")
+    description = "كراتين — سبيستون غو وكرتون أيام زمان"
+    authors = listOf("mo7AmMeD64")
     language = "ar"
 
     status = 1
 
     tvTypes = listOf(
+        "Movie",
         "TvSeries",
+        "Anime",
         "Cartoon",
-        "Movie"
+        "Live",
     )
-
     iconUrl = "https://carateen.tv/assets/img/favicons/apple-touch-icon.png"
 }

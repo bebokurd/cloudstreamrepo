@@ -1,401 +1,193 @@
 package com.carateen
 
-import com.lagradost.cloudstream3.*
+import com.lagradost.cloudstream3.HomePageList
+import com.lagradost.cloudstream3.HomePageResponse
+import com.lagradost.cloudstream3.LoadResponse
+import com.lagradost.cloudstream3.MainAPI
+import com.lagradost.cloudstream3.MainPageRequest
+import com.lagradost.cloudstream3.Score
+import com.lagradost.cloudstream3.SearchResponse
+import com.lagradost.cloudstream3.SubtitleFile
+import com.lagradost.cloudstream3.TvType
+import com.lagradost.cloudstream3.app
+import com.lagradost.cloudstream3.mainPageOf
 import com.lagradost.cloudstream3.mvvm.logError
-import com.lagradost.cloudstream3.utils.*
-import org.json.JSONArray
-import org.json.JSONObject
+import com.lagradost.cloudstream3.newEpisode
+import com.lagradost.cloudstream3.newHomePageResponse
+import com.lagradost.cloudstream3.newLiveSearchResponse
+import com.lagradost.cloudstream3.newLiveStreamLoadResponse
+import com.lagradost.cloudstream3.newMovieLoadResponse
+import com.lagradost.cloudstream3.newMovieSearchResponse
+import com.lagradost.cloudstream3.newTvSeriesLoadResponse
+import com.lagradost.cloudstream3.newTvSeriesSearchResponse
+import com.lagradost.cloudstream3.utils.ExtractorLink
+import com.lagradost.cloudstream3.utils.ExtractorLinkType
+import com.lagradost.cloudstream3.utils.Qualities
+import com.lagradost.cloudstream3.utils.newExtractorLink
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
+private const val UA =
+    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+
+// The site's JS wraps API replies in AES-256-CBC with this key.
+private const val AES_KEY = "7annaba3l_loves_crypto_safe_key!"
+private const val PAGE_SIZE = 30
+private const val CACHE_TTL_MS = 15 * 60_000L
+
 class CarateenProvider : MainAPI() {
+    override var name = "كراتين"
     override var mainUrl = "https://carateen.tv"
-    override var name = "Carateen"
-    override val hasMainPage = true
     override var lang = "ar"
-    override val hasDownloadSupport = false
-    override val hasChromecastSupport = true
-    override val supportedTypes = setOf(
-        TvType.TvSeries,
-        TvType.Cartoon,
-        TvType.Movie
+    override val supportedTypes =
+        setOf(TvType.Movie, TvType.TvSeries, TvType.Anime, TvType.Cartoon, TvType.Live)
+    override val hasMainPage = true
+
+    override val mainPage = mainPageOf(
+        "sp" to "سبيستون غو",
+        "tg" to "كرتون أيام زمان",
+        "live" to "البث المباشر",
     )
 
-    private val encryptionKey = "7annaba3l_loves_crypto_safe_key!"
-    private val posterBaseUrl = "https://carateen.tv/assets/img/posters/"
+    private val json = Json { ignoreUnknownKeys = true }
 
-    private val standardHeaders = mapOf(
-        "X-Cartoony-Client" to "web-frontend-v1",
-        "User-Agent" to "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Mobile Safari/537.36",
-        "Origin" to mainUrl,
+    private val cache = ConcurrentHashMap<String, List<JsonObject>>()
+    private val cacheTimes = ConcurrentHashMap<String, Long>()
+
+    // Required by the site's frontend for API calls (especially POST /api/sp/episode/link).
+    private val requestHeaders get() = mapOf(
+        "User-Agent" to UA,
         "Referer" to "$mainUrl/",
-        "Accept" to "application/json, text/plain, */*"
+        "Origin" to mainUrl,
+        "X-Cartoony-Client" to "web-frontend-v1",
+        "Accept" to "application/json, text/plain, */*",
     )
 
-    private val playbackHeaders = standardHeaders - "Accept" - "X-Cartoony-Client"
+    private val playbackHeaders get() = mapOf(
+        "User-Agent" to UA,
+        "Referer" to "$mainUrl/",
+        "Origin" to mainUrl,
+    )
 
-    private class SimpleCache<T>(val data: T, val time: Long)
-
-    @Volatile
-    private var spShowsCache: SimpleCache<JSONArray>? = null
-
-    @Volatile
-    private var tgShowsCache: SimpleCache<JSONArray>? = null
-
-    private fun hexToBytes(hex: String): ByteArray {
-        val result = ByteArray(hex.length / 2)
-        for (i in result.indices) {
-            result[i] = hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
+        if (request.data == "live") {
+            val items = getChannels().mapNotNull { it.toLiveSearch() }
+            return newHomePageResponse(listOf(HomePageList(request.name, items)), hasNext = false)
         }
-        return result
-    }
 
-    private fun decryptJson(raw: String): String {
-        return try {
-            val obj = JSONObject(raw)
-            val encryptedData = obj.optString("encryptedData")
-            val iv = obj.optString("iv")
-            if (encryptedData.isEmpty() || iv.isEmpty()) return raw
-            val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
-            cipher.init(
-                Cipher.DECRYPT_MODE,
-                SecretKeySpec(encryptionKey.toByteArray(Charsets.UTF_8), "AES"),
-                IvParameterSpec(hexToBytes(iv))
-            )
-            String(cipher.doFinal(hexToBytes(encryptedData)), Charsets.UTF_8)
-        } catch (e: Exception) {
-            raw
-        }
-    }
-
-    private fun decryptArray(raw: String): JSONArray {
-        val text = decryptJson(raw).trim()
-        return if (text.startsWith("[")) JSONArray(text) else JSONArray("[$text]")
-    }
-
-    private fun decryptObject(raw: String): JSONObject {
-        val text = decryptJson(raw).trim()
-        return if (text.startsWith("[")) JSONObject() else JSONObject(text)
-    }
-
-    private suspend fun getSpShows(): JSONArray {
-        spShowsCache?.let {
-            if (System.currentTimeMillis() - it.time < 15 * 60_000) return it.data
-        }
-        val array = decryptArray(app.get("$mainUrl/api/sp/tvshows", headers = standardHeaders).text)
-        spShowsCache = SimpleCache(array, System.currentTimeMillis())
-        return array
-    }
-
-    private suspend fun getTgShows(): JSONArray {
-        tgShowsCache?.let {
-            if (System.currentTimeMillis() - it.time < 15 * 60_000) return it.data
-        }
-        val array = decryptArray(app.get("$mainUrl/api/tvshows", headers = standardHeaders).text)
-        tgShowsCache = SimpleCache(array, System.currentTimeMillis())
-        return array
-    }
-
-    private fun spPoster(obj: JSONObject): String {
-        return obj.optString("cover_full_path")
-            .ifBlank { obj.optString("trailer_cover_full_path") }
-    }
-
-    private fun tgPoster(cover: String?): String {
-        if (cover.isNullOrBlank()) return ""
-        val file = cover.trim().trimStart('/')
-        return if (file.startsWith("http")) file else "$posterBaseUrl$file"
-    }
-
-    private fun spSearchResponse(obj: JSONObject): SearchResponse {
-        val id = obj.optLong("id")
-        val url = "$mainUrl/watch/sp/$id"
-        val title = obj.optString("name")
-        val poster = spPoster(obj)
-        val isMovie = obj.optInt("is_movie", 0) == 1
-        val type = if (isMovie) TvType.Movie else TvType.Cartoon
-        return if (isMovie) {
-            newMovieSearchResponse(title, url, type) {
-                this.addPoster(poster)
-            }
-        } else {
-            newTvSeriesSearchResponse(title, url, type) {
-                this.addPoster(poster)
-            }
-        }
-    }
-
-    private fun tgSearchResponse(obj: JSONObject): SearchResponse {
-        val id = obj.optLong("id")
-        val url = "$mainUrl/watch/$id"
-        val title = obj.optString("title")
-        val poster = tgPoster(obj.optString("poster_cover"))
-        val category = obj.optString("category")
-        val isMovie = category.contains("فيلم")
-        val type = if (isMovie) TvType.Movie else TvType.Cartoon
-        return if (isMovie) {
-            newMovieSearchResponse(title, url, type) {
-                this.addPoster(poster)
-            }
-        } else {
-            newTvSeriesSearchResponse(title, url, type) {
-                this.addPoster(poster)
-            }
-        }
-    }
-
-    override suspend fun getMainPage(
-        page: Int,
-        request: MainPageRequest
-    ): HomePageResponse {
-        if (page > 1) return newHomePageResponse(emptyList())
-        val homePageList = arrayListOf<HomePageList>()
-
-        runCatching {
-            val recent = decryptArray(
-                app.get("$mainUrl/api/sp/recentEpisodes", headers = standardHeaders).text
-            )
-            val items = (0 until recent.length()).mapNotNull { i ->
-                val obj = recent.optJSONObject(i) ?: return@mapNotNull null
-                val showId = obj.optLong("tv_series_id")
-                val title = obj.optString("name").ifBlank { return@mapNotNull null }
-                val poster = obj.optString("cover_full_path")
-                val epNum = obj.optInt("number", 0)
-                val displayName = if (epNum > 0) "$title - الحلقة $epNum" else title
-                newTvSeriesSearchResponse(displayName, "$mainUrl/watch/sp/$showId", TvType.Cartoon) {
-                    this.addPoster(poster)
+        val shows = getShows(request.data).let { list ->
+            if (request.data == "sp") {
+                list.sortedByDescending { it.str("updated_at") ?: it.str("created_at") ?: "" }
+            } else {
+                list.sortedByDescending {
+                    it.str("created_at") ?: it.str("order_id")?.padStart(6, '0') ?: ""
                 }
-            }.distinctBy { it.url }
-            if (items.isNotEmpty()) {
-                homePageList.add(HomePageList("آخر الحلقات", items.take(40)))
             }
-        }.onFailure { logError(it) }
-
-        runCatching {
-            val sp = getSpShows()
-            val series = (0 until sp.length()).map { sp.getJSONObject(it) }
-                .filter { it.optInt("is_movie", 0) != 1 }
-                .sortedByDescending { it.optString("updated_at") }
-            val items = series.mapNotNull { if (it.optString("name").isBlank()) null else spSearchResponse(it) }
-            if (items.isNotEmpty()) {
-                homePageList.add(HomePageList("مسلسلات سبيستون", items.take(30)))
-            }
-        }.onFailure { logError(it) }
-
-        runCatching {
-            val sp = getSpShows()
-            val movies = (0 until sp.length()).map { sp.getJSONObject(it) }
-                .filter { it.optInt("is_movie", 0) == 1 }
-                .sortedByDescending { it.optString("updated_at") }
-            val items = movies.mapNotNull { if (it.optString("name").isBlank()) null else spSearchResponse(it) }
-            if (items.isNotEmpty()) {
-                homePageList.add(HomePageList("أفلام سبيستون", items.take(30)))
-            }
-        }.onFailure { logError(it) }
-
-        runCatching {
-            val tg = getTgShows()
-            val series = (0 until tg.length()).map { tg.getJSONObject(it) }
-                .filter { !it.optString("category").contains("فيلم") }
-            val items = series.mapNotNull { if (it.optString("title").isBlank()) null else tgSearchResponse(it) }
-            if (items.isNotEmpty()) {
-                homePageList.add(HomePageList("مسلسلات كرتون", items.take(30)))
-            }
-        }.onFailure { logError(it) }
-
-        runCatching {
-            val tg = getTgShows()
-            val movies = (0 until tg.length()).map { tg.getJSONObject(it) }
-                .filter { it.optString("category").contains("فيلم") }
-            val items = movies.mapNotNull { if (it.optString("title").isBlank()) null else tgSearchResponse(it) }
-            if (items.isNotEmpty()) {
-                homePageList.add(HomePageList("أفلام كرتون", items.take(30)))
-            }
-        }.onFailure { logError(it) }
-
-        return newHomePageResponse(homePageList)
+        }
+        val start = (page - 1) * PAGE_SIZE
+        val items = shows.drop(start).take(PAGE_SIZE).mapNotNull { it.toSearch(request.data) }
+        return newHomePageResponse(
+            listOf(HomePageList(request.name, items)),
+            hasNext = start + PAGE_SIZE < shows.size,
+        )
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
-        val q = query.trim()
-        if (q.isEmpty()) return emptyList()
-        val results = arrayListOf<SearchResponse>()
+        val q = normalize(query)
+        if (q.isBlank()) return emptyList()
 
-        runCatching {
-            val sp = getSpShows()
-            for (i in 0 until sp.length()) {
-                val obj = sp.getJSONObject(i)
-                val title = obj.optString("name")
-                val pref = obj.optString("pref")
-                if (title.contains(q, true) || pref.contains(q, true)) {
-                    results.add(spSearchResponse(obj))
-                }
-            }
-        }.onFailure { logError(it) }
-
-        runCatching {
-            val tg = getTgShows()
-            for (i in 0 until tg.length()) {
-                val obj = tg.getJSONObject(i)
-                val title = obj.optString("title")
-                if (title.contains(q, true)) {
-                    results.add(tgSearchResponse(obj))
-                }
-            }
-        }.onFailure { logError(it) }
-
-        return results
-    }
-
-    override suspend fun load(url: String): LoadResponse {
-        if (url.contains("/watch/sp/")) {
-            return loadSp(url)
+        val results = LinkedHashMap<String, SearchResponse>()
+        fun add(item: SearchResponse?) {
+            if (item != null) results.putIfAbsent(item.url, item)
         }
-        return loadTg(url)
-    }
 
-    private suspend fun fetchSpEpisodes(showId: Long): JSONArray {
-        return decryptArray(app.get("$mainUrl/api/sp/episodes?id=$showId", headers = standardHeaders).text)
-    }
-
-    private suspend fun fetchTgEpisodes(showId: Long): JSONArray {
-        return decryptArray(app.get("$mainUrl/api/episodes?id=$showId", headers = standardHeaders).text)
-    }
-
-    private suspend fun loadSp(url: String): LoadResponse {
-        val showId = url.substringAfterLast("/").toLongOrNull()
-            ?: throw ErrorLoadingException("invalid url")
-        val episodesArray = fetchSpEpisodes(showId)
-
-        var title = ""
-        var poster: String? = null
-        var plot: String? = null
-        var isMovie = false
-        var epCount = 0
-
-        runCatching {
-            val sp = getSpShows()
-            for (i in 0 until sp.length()) {
-                val obj = sp.getJSONObject(i)
-                if (obj.optLong("id") == showId) {
-                    title = obj.optString("name")
-                    poster = spPoster(obj).ifBlank { null }
-                    plot = obj.optString("pref").ifBlank { null }
-                    isMovie = obj.optInt("is_movie", 0) == 1
-                    epCount = obj.optInt("ep_count", 0)
-                    break
+        for (kind in listOf("sp", "tg")) {
+            val scored = getShows(kind).mapNotNull { show ->
+                val title = normalize(show.title(kind) ?: return@mapNotNull null)
+                val plot = normalize(show.plot(kind) ?: "")
+                val tags = normalize(show.tags(kind) ?: "")
+                val rank = when {
+                    title == q -> 0
+                    title.startsWith(q) -> 1
+                    title.contains(q) -> 2
+                    plot.contains(q) || tags.contains(q) -> 3
+                    else -> return@mapNotNull null
                 }
+                rank to show
+            }.sortedBy { it.first }
+
+            scored.take(60).forEach { (_, show) -> add(show.toSearch(kind)) }
+        }
+
+        getChannels()
+            .filter { normalize(it.str("name") ?: "").contains(q) }
+            .forEach { add(it.toLiveSearch()) }
+
+        return results.values.toList()
+    }
+
+    override suspend fun load(url: String): LoadResponse? {
+        // CloudStream prepends mainUrl to data strings (fixUrl), so strip it back off.
+        val parts = url.substringAfter("$mainUrl/").split("|")
+        val kind = parts.getOrNull(0) ?: return null
+        val showId = parts.getOrNull(1) ?: return null
+
+        if (kind == "live") {
+            val channel = getChannels().firstOrNull { it.str("id") == showId } ?: return null
+            val channelName = channel.str("name") ?: return null
+            return newLiveStreamLoadResponse(channelName, url, url) {
+                this.posterUrl = channel.posterUrl()
             }
-        }.onFailure { logError(it) }
+        }
+        if (kind != "sp" && kind != "tg") return null
 
-        if (title.isBlank()) title = "sp$showId"
+        val show = getShows(kind).firstOrNull { it.str("id") == showId } ?: return null
+        val title = show.title(kind) ?: return null
+        val poster = show.poster(kind)
+        val plot = show.plot(kind)
+        val score = show.str("rating")?.toDoubleOrNull()?.takeIf { it > 0 }?.let { Score.from5(it) }
+        val tags = listOfNotNull(show.tags(kind))
 
-        val episodes = (0 until episodesArray.length()).map { i ->
-            val obj = episodesArray.getJSONObject(i)
-            val epId = obj.optLong("id")
-            val number = obj.optInt("number", 0)
-            val name = obj.optString("pref").ifBlank { null }
-            val seasonVal = obj.opt("season")
-            val season = if (seasonVal is Int && seasonVal > 0) seasonVal else 1
-            val cover = obj.optString("cover_full_path").ifBlank { poster }
-            newEpisode("spEp:$epId") {
+        if (show.isMovie(kind)) {
+            return newMovieLoadResponse(title, url, TvType.Movie, url) {
+                this.posterUrl = poster
+                this.plot = plot
+                this.score = score
+                this.tags = tags
+                this.year = show.year(kind)
+            }
+        }
+
+        val episodes = fetchEpisodes(kind, showId).mapIndexedNotNull { index, ep ->
+            val epId = ep.episodeId(kind) ?: return@mapIndexedNotNull null
+            val number = ep.str(if (kind == "sp") "number" else "order_id")?.toIntOrNull()
+                ?.takeIf { it > 0 } ?: index + 1
+            val name = if (kind == "sp") ep.str("pref")
+            else ep.str("title")?.takeIf { it.isNotBlank() && it != "اضغط للمشاهدة" }
+                ?: "الحلقة $number"
+            newEpisode("$kind|$showId|$epId") {
                 this.name = name
-                this.season = season
                 this.episode = number
-                this.posterUrl = cover
+                this.season = ep.str("season")?.toIntOrNull()?.takeIf { it > 0 } ?: 1
+                this.posterUrl = ep.episodePoster(kind) ?: poster
+                if (kind == "sp") this.description = ep.str("season")
             }
         }
 
-        if (episodes.isEmpty()) throw ErrorLoadingException("لا توجد حلقات")
-
-        val rating = runCatching {
-            val sp = getSpShows()
-            for (i in 0 until sp.length()) {
-                val obj = sp.getJSONObject(i)
-                if (obj.optLong("id") == showId) {
-                    return@runCatching obj.optDouble("rating", 0.0)
-                }
-            }
-            0.0
-        }.getOrDefault(0.0)
-
-        return if (isMovie || epCount <= 1) {
-            val data = episodes.joinToString("||") { it.data }
-            newMovieLoadResponse(title, url, TvType.Movie, data) {
-                this.posterUrl = poster
-                this.plot = plot
-                if (rating > 0) this.score = Score.from10(rating * 2)
-            }
-        } else {
-            newTvSeriesLoadResponse(title, url, TvType.Cartoon, episodes) {
-                this.posterUrl = poster
-                this.plot = plot
-                if (rating > 0) this.score = Score.from10(rating * 2)
-            }
-        }
-    }
-
-    private suspend fun loadTg(url: String): LoadResponse {
-        val showId = url.substringAfterLast("/").toLongOrNull()
-            ?: throw ErrorLoadingException("invalid url")
-        val episodesArray = fetchTgEpisodes(showId)
-
-        var title = ""
-        var poster: String? = null
-        var plot: String? = null
-        var year: Int? = null
-        var category = ""
-
-        runCatching {
-            val tg = getTgShows()
-            for (i in 0 until tg.length()) {
-                val obj = tg.getJSONObject(i)
-                if (obj.optLong("id") == showId) {
-                    title = obj.optString("title")
-                    poster = tgPoster(obj.optString("poster_cover")).ifBlank { null }
-                    plot = obj.optString("description").ifBlank { null }
-                    year = obj.optString("release_year").toIntOrNull()
-                    category = obj.optString("category")
-                    break
-                }
-            }
-        }.onFailure { logError(it) }
-
-        if (title.isBlank()) title = "tg$showId"
-
-        val episodes = (0 until episodesArray.length()).mapIndexed { index, i ->
-            val obj = episodesArray.getJSONObject(i)
-            val epId = obj.optLong("id")
-            val order = obj.optInt("order_id", 0)
-            val number = if (order > 0) order else index + 1
-            val seasonVal = obj.opt("season")
-            val season = if (seasonVal is Int && seasonVal > 0) seasonVal else 1
-            val thumb = tgPoster(obj.optString("thumbnail")).ifBlank { null }
-            newEpisode("tgEp:$epId") {
-                this.season = season
-                this.episode = number
-                this.posterUrl = thumb
-            }
-        }
-
-        if (episodes.isEmpty()) throw ErrorLoadingException("لا توجد حلقات")
-
-        val isMovie = category.contains("فيلم") || episodes.size <= 1
-
-        return if (isMovie) {
-            val data = episodes.joinToString("||") { it.data }
-            newMovieLoadResponse(title, url, TvType.Movie, data) {
-                this.posterUrl = poster
-                this.plot = plot
-                this.year = year
-            }
-        } else {
-            newTvSeriesLoadResponse(title, url, TvType.Cartoon, episodes) {
-                this.posterUrl = poster
-                this.plot = plot
-                this.year = year
-            }
+        return newTvSeriesLoadResponse(title, url, TvType.Cartoon, episodes) {
+            this.posterUrl = poster
+            this.plot = plot
+            this.score = score
+            this.tags = tags
+            this.year = show.year(kind)
         }
     }
 
@@ -403,77 +195,225 @@ class CarateenProvider : MainAPI() {
         data: String,
         isCasting: Boolean,
         subtitleCallback: (SubtitleFile) -> Unit,
-        callback: (ExtractorLink) -> Unit
+        callback: (ExtractorLink) -> Unit,
     ): Boolean {
-        data.split("||").filter { it.isNotBlank() }.forEach { token ->
-            try {
-                if (token.startsWith("spEp:")) {
-                    val epId = token.removePrefix("spEp:")
-                    val response = app.post(
-                        "$mainUrl/api/sp/episode/link",
-                        headers = standardHeaders + mapOf("Content-Type" to "application/json"),
-                        json = mapOf("episodeId" to epId)
-                    )
-                    val obj = decryptObject(response.text)
-                    val link = obj.optString("link")
-                    if (link.isNotBlank()) {
-                        callback(
-                            newExtractorLink(
-                                source = name,
-                                name = "Carateen - HLS",
-                                url = resolveBestHlsVariant(link)
-                            ) {
-                                referer = "$mainUrl/"
-                                headers = playbackHeaders
-                                quality = Qualities.Unknown.value
-                                type = ExtractorLinkType.M3U8
-                            }
-                        )
-                    }
-                } else if (token.startsWith("tgEp:")) {
-                    val epId = token.removePrefix("tgEp:")
-                    val response = app.get("$mainUrl/api/episode?id=$epId", headers = standardHeaders)
-                    val streamUrl = decryptObject(response.text).optString("streamUrl").trim()
-                    if (streamUrl.isBlank()) return@forEach
-                    val resolved = if (streamUrl.startsWith("//")) "https:$streamUrl" else streamUrl
-                    if (!resolved.startsWith("https://") && !resolved.startsWith("http://")) return@forEach
-                    val isDash = resolved.contains(".mpd", ignoreCase = true)
-                    if (resolved.contains(".m3u8", ignoreCase = true) || isDash) {
-                        callback(
-                            newExtractorLink(
-                                source = name,
-                                name = "Carateen - ${if (isDash) "DASH" else "HLS"}",
-                                url = if (isDash) resolved else resolveBestHlsVariant(resolved)
-                            ) {
-                                referer = "$mainUrl/"
-                                headers = playbackHeaders
-                                quality = Qualities.Unknown.value
-                                type = if (isDash) ExtractorLinkType.DASH else ExtractorLinkType.M3U8
-                            }
-                        )
-                    } else {
-                        loadExtractor(resolved, "$mainUrl/", subtitleCallback, callback)
-                    }
-                }
-            } catch (e: Exception) {
-                logError(e)
+        val parts = data.substringAfter("$mainUrl/").split("|")
+        val kind = parts.getOrNull(0) ?: return false
+        val showId = parts.getOrNull(1) ?: return false
+
+        if (kind == "live") {
+            val channel = getChannels().firstOrNull { it.str("id") == showId } ?: return false
+            val streamUrl = channel.str("url") ?: return false
+            val link = if (streamUrl.startsWith("http")) streamUrl else "$mainUrl$streamUrl"
+            // Legacy CDNs reject the carateen referer; the site's own proxy requires it.
+            val headers = if (channel.str("isLegacy") == "true") mapOf("User-Agent" to UA)
+            else playbackHeaders + ("X-Cartoony-Client" to "web-frontend-v1")
+            callback(
+                newExtractorLink(name, channel.str("name") ?: name, link, ExtractorLinkType.M3U8) {
+                    this.headers = headers
+                },
+            )
+            return true
+        }
+
+        // Movie data has no episode id: emit one link per part (some "movies" ship as 2+ files).
+        val targets: List<Pair<String, String?>> = parts.getOrNull(2)?.let { listOf(it to null) }
+            ?: fetchEpisodes(kind, showId).mapNotNull { ep ->
+                val epId = ep.episodeId(kind) ?: return@mapNotNull null
+                epId to ep.str(if (kind == "sp") "number" else "order_id")
+            }
+
+        var found = false
+        for ((epId, number) in targets) {
+            val link = if (kind == "sp") spLink(epId) else tgLink(epId, showId)
+            if (link == null) continue
+            val label = if (targets.size > 1 && number != null) "$name - $number" else name
+            val type = when {
+                link.contains(".mpd", ignoreCase = true) -> ExtractorLinkType.DASH
+                link.contains(".mp4", ignoreCase = true) -> ExtractorLinkType.VIDEO
+                else -> ExtractorLinkType.M3U8
+            }
+            val stream = if (type == ExtractorLinkType.M3U8) resolveBestHlsVariant(link) else link
+            callback(
+                newExtractorLink(name, label, stream, type) {
+                    this.headers = playbackHeaders
+                    this.referer = "$mainUrl/"
+                    this.quality = Qualities.Unknown.value
+                },
+            )
+            found = true
+        }
+        return found
+    }
+
+    private suspend fun getShows(kind: String): List<JsonObject> {
+        val cached = cache[kind]
+        val loadedAt = cacheTimes[kind] ?: 0L
+        if (cached != null && System.currentTimeMillis() - loadedAt < CACHE_TTL_MS) return cached
+        val path = if (kind == "sp") "/api/sp/tvshows" else "/api/tvshows"
+        val list = (get(path) as? JsonArray)?.mapNotNull { it as? JsonObject } ?: emptyList()
+        if (list.isNotEmpty()) {
+            cache[kind] = list
+            cacheTimes[kind] = System.currentTimeMillis()
+        }
+        return list
+    }
+
+    private suspend fun getChannels(): List<JsonObject> {
+        val cached = cache["live"]
+        val loadedAt = cacheTimes["live"] ?: 0L
+        if (cached != null && System.currentTimeMillis() - loadedAt < CACHE_TTL_MS) return cached
+        val list = ((get("/api/sp/live") as? JsonObject)?.get("channels") as? JsonArray)
+            ?.mapNotNull { it as? JsonObject } ?: emptyList()
+        if (list.isNotEmpty()) {
+            cache["live"] = list
+            cacheTimes["live"] = System.currentTimeMillis()
+        }
+        return list
+    }
+
+    private suspend fun fetchEpisodes(kind: String, showId: String): List<JsonObject> {
+        val path = if (kind == "sp") "/api/sp/episodes?id=$showId" else "/api/episodes?id=$showId"
+        return (get(path) as? JsonArray)?.mapNotNull { it as? JsonObject } ?: emptyList()
+    }
+
+    private suspend fun spLink(episodeId: String): String? = try {
+        val envelope = app.post(
+            "$mainUrl/api/sp/episode/link",
+            headers = requestHeaders,
+            json = mapOf("episodeId" to episodeId),
+        ).text
+        (decode(envelope) as? JsonObject)?.str("link")
+    } catch (e: Exception) {
+        logError(e)
+        null
+    }
+
+    private suspend fun tgLink(episodeId: String, showId: String): String? =
+        (get("/api/episode?episodeId=$episodeId&showId=$showId") as? JsonObject)?.str("streamUrl")
+
+    private suspend fun get(path: String): JsonElement? = try {
+        decode(app.get("$mainUrl$path", headers = requestHeaders).text)
+    } catch (e: Exception) {
+        logError(e)
+        null
+    }
+
+    /** Unwraps the AES envelope; plain JSON is returned as is. */
+    private fun decode(text: String): JsonElement? = try {
+        val envelope = json.parseToJsonElement(text) as? JsonObject
+        val iv = envelope?.str("iv")
+        val encrypted = envelope?.str("encryptedData")
+        when {
+            envelope == null -> null
+            iv == null || encrypted == null -> envelope
+            else -> {
+                val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+                cipher.init(
+                    Cipher.DECRYPT_MODE,
+                    SecretKeySpec(AES_KEY.toByteArray(Charsets.UTF_8), "AES"),
+                    IvParameterSpec(unhex(iv)),
+                )
+                json.parseToJsonElement(String(cipher.doFinal(unhex(encrypted)), Charsets.UTF_8))
             }
         }
-        return true
+    } catch (e: Exception) {
+        logError(e)
+        null
     }
+
+    private fun unhex(hex: String) =
+        ByteArray(hex.length / 2) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+
+    private fun normalize(value: String): String = value
+        .trim()
+        .lowercase()
+        .replace(Regex("[أإآٱ]"), "ا")
+        .replace("ة", "ه")
+        .replace("ى", "ي")
+        .replace(Regex("[ًٌٍَُِّْ]"), "")
 
     private suspend fun resolveBestHlsVariant(master: String): String {
         if (!master.contains(".m3u8", ignoreCase = true)) return master
-        return runCatching {
-            val text = app.get(master, headers = standardHeaders).text
+        return try {
+            val text = app.get(master, headers = playbackHeaders).text
             if (!text.contains("#EXT-X-STREAM-INF", ignoreCase = true)) return master
             val regex = Regex("""#EXT-X-STREAM-INF:[^\n]*?BANDWIDTH=(\d+)[^\n]*\n\s*(\S+)""")
             val best = regex.findAll(text)
                 .map { (it.groupValues[1].toLongOrNull() ?: 0L) to it.groupValues[2].trim() }
                 .maxByOrNull { it.first } ?: return master
             val child = best.second
-            if (child.startsWith("https://") || child.startsWith("http://")) child
-            else master.substringBeforeLast('/') + "/" + child
-        }.getOrElse { master }
+            when {
+                child.startsWith("https://") || child.startsWith("http://") -> child
+                child.startsWith("//") -> "https:$child"
+                else -> master.substringBeforeLast('/') + "/" + child
+            }
+        } catch (_: Exception) {
+            master
+        }
+    }
+
+    private fun JsonObject.str(key: String): String? =
+        (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }
+
+    private fun JsonObject.title(kind: String) = str(if (kind == "sp") "name" else "title")
+
+    private fun JsonObject.poster(kind: String) =
+        if (kind == "sp") str("cover_full_path") ?: str("trailer_cover_full_path")
+        else str("poster_cover")?.let { "$mainUrl/assets/img/posters/$it" }
+
+    private fun JsonObject.plot(kind: String) = str(if (kind == "sp") "pref" else "description")
+
+    private fun JsonObject.tags(kind: String) =
+        if (kind == "sp") listOfNotNull(str("planet_name"), str("tags")).joinToString(", ").ifBlank { null }
+        else str("category")
+
+    private fun JsonObject.year(kind: String) =
+        if (kind == "sp") null else str("release_year")?.take(4)?.toIntOrNull()
+
+    private fun JsonObject.isMovie(kind: String) =
+        if (kind == "sp") str("is_movie") == "1"
+        else str("episodes_count") == "1" || str("category")?.contains("فيلم", ignoreCase = true) == true
+
+    private fun JsonObject.episodeId(kind: String) =
+        if (kind == "sp") str("slug") ?: str("id") else str("id")
+
+    private fun JsonObject.episodePoster(kind: String) =
+        if (kind == "sp") str("cover_full_path")
+        else str("thumbnail")?.let { "$mainUrl/assets/img/thumbnails/$it" }
+
+    private fun JsonObject.posterUrl(): String? = str("logo")?.let {
+        when {
+            it.startsWith("http") -> it
+            it.startsWith("//") -> "https:$it"
+            else -> "$mainUrl$it"
+        }
+    }
+
+    private fun JsonObject.toSearch(kind: String): SearchResponse? {
+        val id = str("id") ?: return null
+        val title = title(kind) ?: return null
+        val poster = poster(kind)
+        val score = str("rating")?.toDoubleOrNull()?.takeIf { it > 0 }?.let { Score.from5(it) }
+        val data = "$kind|$id"
+        return if (isMovie(kind)) {
+            newMovieSearchResponse(title, data, TvType.Movie) {
+                this.posterUrl = poster
+                this.score = score
+            }
+        } else {
+            newTvSeriesSearchResponse(title, data, TvType.Cartoon) {
+                this.posterUrl = poster
+                this.score = score
+            }
+        }
+    }
+
+    private fun JsonObject.toLiveSearch(): SearchResponse? {
+        val id = str("id") ?: return null
+        val channelName = str("name") ?: return null
+        return newLiveSearchResponse(channelName, "live|$id") {
+            this.posterUrl = posterUrl()
+        }
     }
 }
