@@ -37,8 +37,6 @@ import javax.crypto.spec.SecretKeySpec
 
 private const val UA =
     "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
-
-// The site's JS wraps API replies in AES-256-CBC with this key.
 private const val AES_KEY = "7annaba3l_loves_crypto_safe_key!"
 private const val PAGE_SIZE = 30
 private const val CACHE_TTL_MS = 15 * 60_000L
@@ -61,8 +59,6 @@ class CarateenProvider : MainAPI() {
 
     private val cache = ConcurrentHashMap<String, List<JsonObject>>()
     private val cacheTimes = ConcurrentHashMap<String, Long>()
-
-    // Required by the site's frontend for API calls (especially POST /api/sp/episode/link).
     private val requestHeaders get() = mapOf(
         "User-Agent" to UA,
         "Referer" to "$mainUrl/",
@@ -135,7 +131,6 @@ class CarateenProvider : MainAPI() {
     }
 
     override suspend fun load(url: String): LoadResponse? {
-        // CloudStream prepends mainUrl to data strings (fixUrl), so strip it back off.
         val parts = url.substringAfter("$mainUrl/").split("|")
         val kind = parts.getOrNull(0) ?: return null
         val showId = parts.getOrNull(1) ?: return null
@@ -205,7 +200,6 @@ class CarateenProvider : MainAPI() {
             val channel = getChannels().firstOrNull { it.str("id") == showId } ?: return false
             val streamUrl = channel.str("url") ?: return false
             val link = if (streamUrl.startsWith("http")) streamUrl else "$mainUrl$streamUrl"
-            // Legacy CDNs reject the carateen referer; the site's own proxy requires it.
             val headers = if (channel.str("isLegacy") == "true") mapOf("User-Agent" to UA)
             else playbackHeaders + ("X-Cartoony-Client" to "web-frontend-v1")
             callback(
@@ -215,8 +209,6 @@ class CarateenProvider : MainAPI() {
             )
             return true
         }
-
-        // Movie data has no episode id: emit one link per part (some "movies" ship as 2+ files).
         val targets: List<Pair<String, String?>> = parts.getOrNull(2)?.let { listOf(it to null) }
             ?: fetchEpisodes(kind, showId).mapNotNull { ep ->
                 val epId = ep.episodeId(kind) ?: return@mapNotNull null
