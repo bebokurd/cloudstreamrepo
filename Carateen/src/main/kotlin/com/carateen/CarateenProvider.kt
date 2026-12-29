@@ -33,8 +33,11 @@ import javax.crypto.spec.SecretKeySpec
 
 private const val UA =
     "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+<<<<<<< HEAD
 
 // The site's JS wraps every API reply in AES-256-CBC with this key.
+=======
+>>>>>>> aeb4d643389cc34027dc34809b0d08aa98d075e8
 private const val AES_KEY = "7annaba3l_loves_crypto_safe_key!"
 
 class CarateenProvider : MainAPI() {
@@ -53,10 +56,15 @@ class CarateenProvider : MainAPI() {
 
     private val json = Json { ignoreUnknownKeys = true }
 
+<<<<<<< HEAD
     // shortcut: catalogs stay cached for the app session because each is 442/336 shows and several MB;
     // restart or add a TTL if the site adds shows and freshness matters.
     private val shows = java.util.concurrent.ConcurrentHashMap<String, List<JsonObject>>()
 
+=======
+    private val cache = ConcurrentHashMap<String, List<JsonObject>>()
+    private val cacheTimes = ConcurrentHashMap<String, Long>()
+>>>>>>> aeb4d643389cc34027dc34809b0d08aa98d075e8
     private val requestHeaders get() = mapOf(
         "User-Agent" to UA,
         "Referer" to "$mainUrl/",
@@ -85,7 +93,10 @@ class CarateenProvider : MainAPI() {
     }
 
     override suspend fun load(url: String): LoadResponse? {
+<<<<<<< HEAD
         // CloudStream prepends mainUrl to our data strings (fixUrl), so strip it back off.
+=======
+>>>>>>> aeb4d643389cc34027dc34809b0d08aa98d075e8
         val parts = url.substringAfter("$mainUrl/").split("|")
         val kind = parts.getOrNull(0) ?: return null
         val showId = parts.getOrNull(1) ?: return null
@@ -149,7 +160,6 @@ class CarateenProvider : MainAPI() {
             val channel = getChannels().firstOrNull { it.str("id") == showId } ?: return false
             val streamUrl = channel.str("url") ?: return false
             val link = if (streamUrl.startsWith("http")) streamUrl else "$mainUrl$streamUrl"
-            // Legacy CDNs reject the carateen referer; the site's own proxy requires it.
             val headers = if (channel.str("isLegacy") == "true") mapOf("User-Agent" to UA)
             else requestHeaders
             callback(
@@ -159,8 +169,6 @@ class CarateenProvider : MainAPI() {
             )
             return true
         }
-
-        // Movie data has no episode id: emit one link per part (some "movies" ship as 2+ files).
         val targets: List<Pair<String, String?>> = parts.getOrNull(2)?.let { listOf(it to null) }
             ?: fetchEpisodes(kind, showId).mapNotNull { ep ->
                 val epId = ep.episodeId(kind) ?: return@mapNotNull null
