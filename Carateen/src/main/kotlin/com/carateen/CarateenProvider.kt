@@ -34,8 +34,6 @@ import javax.crypto.spec.SecretKeySpec
 private const val UA =
     "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 <<<<<<< HEAD
-
-// The site's JS wraps every API reply in AES-256-CBC with this key.
 =======
 >>>>>>> aeb4d643389cc34027dc34809b0d08aa98d075e8
 private const val AES_KEY = "7annaba3l_loves_crypto_safe_key!"
@@ -57,8 +55,6 @@ class CarateenProvider : MainAPI() {
     private val json = Json { ignoreUnknownKeys = true }
 
 <<<<<<< HEAD
-    // shortcut: catalogs stay cached for the app session because each is 442/336 shows and several MB;
-    // restart or add a TTL if the site adds shows and freshness matters.
     private val shows = java.util.concurrent.ConcurrentHashMap<String, List<JsonObject>>()
 
 =======
@@ -82,8 +78,6 @@ class CarateenProvider : MainAPI() {
     override suspend fun search(query: String): List<SearchResponse> {
         val q = query.trim()
         if (q.isBlank()) return emptyList()
-        // shortcut: the site has no search endpoint, so both cached catalogs are filtered locally;
-        // switch to a server query if the site ever exposes one.
         return listOf("sp", "tg").flatMap { kind ->
             getShows(kind)
                 .filter { it.title(kind)?.contains(q, ignoreCase = true) == true }
@@ -94,7 +88,6 @@ class CarateenProvider : MainAPI() {
 
     override suspend fun load(url: String): LoadResponse? {
 <<<<<<< HEAD
-        // CloudStream prepends mainUrl to our data strings (fixUrl), so strip it back off.
 =======
 >>>>>>> aeb4d643389cc34027dc34809b0d08aa98d075e8
         val parts = url.substringAfter("$mainUrl/").split("|")
@@ -151,7 +144,6 @@ class CarateenProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit,
     ): Boolean {
-        // Episode ids are fixed by newEpisode too, so the same strip applies.
         val parts = data.substringAfter("$mainUrl/").split("|")
         val kind = parts.getOrNull(0) ?: return false
         val showId = parts.getOrNull(1) ?: return false
